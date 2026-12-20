@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# hl-list — list home-lab services with status and ports
+set -euo pipefail
+
+HL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+services_dir="$HL_DIR/services"
+
+if [ ! -d "$services_dir" ]; then
+  echo "Error: $services_dir not found" >&2
+  exit 1
+fi
+
+found=0
+for compose_file in "$services_dir"/*/docker-compose.yml; do
+  [ -f "$compose_file" ] || continue
+  svc=$(basename "$(dirname "$compose_file")")
+  found=1
+
+  # Container status
+  running=$(docker compose ps --no-headers --format '{{.Name}}' \
+    --project-directory "$(dirname "$compose_file")" 2>/dev/null | wc -l)
+  total=$(docker compose ps --no-headers --format '{{.Name}}' \
+    --project-directory "$(dirname "$compose_file")" 2>/dev/null | wc -l || echo 0)
+  if [ "$running" -gt 0 ]; then
+    status="up ($running containers)"
+  else
+    status="down"
+  fi
+
+  # Extract published ports
+  ports=$(docker compose config --format json \
+    --project-directory "$(dirname "$compose_file")" 2>/dev/null | \
+    python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+ports = []
+for svc_name, cfg in data.get('services', {}).items():
+    for p in cfg.get('ports', []):
+        ports.append(str(p.get('published', '')))
+print(', '.join(sorted(set(ports)))) if ports else None
+" 2>/dev/null || echo "")
+
+  printf "  %-25s %-15s %s\n" "$svc" "[$status]" "${ports:-—}"
+done
+
+[ "$found" -eq 0 ] && echo "  (no services found)" >&2
+exit 0
