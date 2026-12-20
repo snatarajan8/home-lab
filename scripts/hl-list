@@ -10,38 +10,51 @@ if [ ! -d "$services_dir" ]; then
   exit 1
 fi
 
-found=0
-for compose_file in "$services_dir"/*/docker-compose.yml; do
-  [ -f "$compose_file" ] || continue
-  svc=$(basename "$(dirname "$compose_file")")
-  found=1
+python3 << 'PYEOF'
+import os, sys, yaml
+from pathlib import Path
 
-  # Container status
-  running=$(docker compose ps --no-headers --format '{{.Name}}' \
-    --project-directory "$(dirname "$compose_file")" 2>/dev/null | wc -l)
-  total=$(docker compose ps --no-headers --format '{{.Name}}' \
-    --project-directory "$(dirname "$compose_file")" 2>/dev/null | wc -l || echo 0)
-  if [ "$running" -gt 0 ]; then
-    status="up ($running containers)"
-  else
-    status="down"
-  fi
+HL = os.environ.get("HL_DIR", "/home/manicmessiah/Desktop/Shyam/Work/home-lab")
+svc_dir = f"{HL}/services"
 
-  # Extract published ports
-  ports=$(docker compose config --format json \
-    --project-directory "$(dirname "$compose_file")" 2>/dev/null | \
-    python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-ports = []
-for svc_name, cfg in data.get('services', {}).items():
-    for p in cfg.get('ports', []):
-        ports.append(str(p.get('published', '')))
-print(', '.join(sorted(set(ports)))) if ports else None
-" 2>/dev/null || echo "")
+# Get running containers (filtered by service name in container name)
+import subprocess
+res = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
+running = set()
+if res.returncode == 0:
+    running = {c.strip() for c in res.stdout.strip().split("\n") if c.strip()}
 
-  printf "  %-25s %-15s %s\n" "$svc" "[$status]" "${ports:-—}"
-done
+found = False
+for svc_name in sorted(os.listdir(svc_dir)):
+    compose_file = os.path.join(svc_dir, svc_name, "docker-compose.yml")
+    if not os.path.isfile(compose_file):
+        continue
+    found = True
 
-[ "$found" -eq 0 ] && echo "  (no services found)" >&2
-exit 0
+    with open(compose_file) as f:
+        data = yaml.safe_load(f)
+
+    services = data.get("services", {})
+    if not services:
+        continue
+
+    # Find containers matching this service
+    containers = [c for c in running if svc_name in c]
+
+    # Extract published ports from compose file
+    ports = []
+    for svc_cfg in services.values():
+        for p in svc_cfg.get("ports", []):
+            port = str(p).split(":")[0].strip("'\"")
+            if port.isdigit() and not port.startswith("0"):
+                ports.append(port)
+
+    status = "up" if containers else "down"
+    port_str = ", ".join(ports) if ports else "\u2014"
+    container_str = "; ".join(containers) if containers else "\u2014"
+
+    print(f"  {svc_name:<25} [{status:<6}] ports: {port_str:<20} containers: {container_str}")
+
+if not found:
+    print("  (no services found)", file=sys.stderr)
+PYEOF
